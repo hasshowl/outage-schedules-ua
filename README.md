@@ -1,7 +1,8 @@
 # outage-schedules-ua
 
 DTEK's published power-outage schedules for three regions, read from DTEK's own shutdowns pages every
-5 minutes by a GitHub Actions job and written as JSON:
+5 minutes by a GitHub Actions job and written as JSON (each run dispatches the next one five minutes
+after it began; GitHub's schedule is only the restart, and cancelling a run stops the chain):
 
 | File (branch `data`) | Region | Page |
 | --- | --- | --- |

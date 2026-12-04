@@ -1,6 +1,10 @@
 name: scrape
 
-# Every 5 minutes: the documented form (a range with a step, 2-59/5, never fired).
+# Every 5 minutes. GitHub's own schedule never fired for this repository (neither 2-59/5 nor
+# */5, 04.12), so each run starts the next one itself: its last step waits until five minutes
+# after the run began and dispatches this workflow again with the run's own token, which GitHub
+# lets through for workflow_dispatch alone. The schedule stays as a restart if the chain breaks.
+# To stop the chain: cancel the running run (the last step skips on cancel) or disable the workflow.
 on:
   schedule:
     - cron: "*/5 * * * *"
@@ -8,6 +12,7 @@ on:
 
 permissions:
   contents: write
+  actions: write # the next run's dispatch
 
 concurrency:
   group: scrape
@@ -18,6 +23,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 12
     steps:
+      - run: echo "T0=$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -48,3 +54,14 @@ jobs:
           git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
             commit -q -m "schedules $(date -u +%Y-%m-%dT%H:%MZ)"
           git push -q --force origin next:data
+      # A failed scrape still starts the next run; only a cancel ends the chain. Two chains
+      # (a dispatch by hand, the schedule) fold into one: the concurrency group keeps a single
+      # pending run and cancels the older one before it starts.
+      - name: next run
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          left=$(( 300 - ($(date +%s) - T0) ))
+          if [ "$left" -gt 0 ]; then sleep "$left"; fi
+          gh workflow run scrape.yml --ref main -R "$GITHUB_REPOSITORY"
