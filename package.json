@@ -1,0 +1,9 @@
+{
+  "name": "outage-schedules-ua",
+  "private": true,
+  "type": "module",
+  "description": "DTEK's outage schedules for Київщина, Київ and Дніпро as JSON, read every 5 minutes",
+  "dependencies": {
+    "playwright": "1.65.1"
+  }
+}
