@@ -1,6 +1,7 @@
 // Reads DTEK's shutdowns pages in a real browser and writes each region's schedule as
 // data/<region>.json, in the outage-data-ua file format (schema 1.x: `fact`, `preset`,
-// `lastUpdateStatus`, `meta`), so a reader of that format reads these files unchanged.
+// `lastUpdateStatus`, `meta`), so a reader of that format reads these files unchanged, plus
+// `page`: when the page was read, whether it was the real one, and DTEK's popup as HTML.
 //
 // DTEK embeds both objects in the page as `DisconSchedule.fact = {...}` and
 // `DisconSchedule.preset = {...}`, plain JSON. They are parsed with JSON.parse and
@@ -72,7 +73,11 @@ async function readRegion(ctx, region, url) {
       const fact = extract(html, "fact");
       const preset = extract(html, "preset");
       check(fact, preset);
-      return { fact, preset };
+      // DTEK's popup (emergency or stabilisation notices), as the page shows it: a reader
+      // that cannot load DTEK itself reads it from here. `form` says the page was the real one.
+      const popup = await page.evaluate(() => document.querySelector("#modal-attention")?.outerHTML ?? null);
+      const read = { at: new Date().toISOString(), form: html.includes('id="discon_form"'), popup };
+      return { fact, preset, page: read };
     } catch (err) {
       last = String(err).slice(0, 200);
       console.log(`${region}: try ${t}: ${last}`);
@@ -92,7 +97,7 @@ const ctx = await browser.newContext({ userAgent: UA, locale: "uk-UA", timezoneI
 let wrote = 0;
 for (const [region, url] of Object.entries(SOURCES)) {
   try {
-    const { fact, preset } = await readRegion(ctx, region, url);
+    const { fact, preset, page } = await readRegion(ctx, region, url);
     const at = new Date().toISOString();
     const file = {
       regionId: region,
@@ -100,6 +105,7 @@ for (const [region, url] of Object.entries(SOURCES)) {
       fact,
       preset,
       lastUpdateStatus: { status: "parsed", ok: true, code: 200, message: null, at },
+      page,
       meta: { schemaVersion: "1.0.0", source: url },
     };
     const path = join(out, `${region}.json`);

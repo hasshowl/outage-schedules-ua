@@ -1,9 +1,9 @@
 name: scrape
 
-# Every 5 minutes, off the top of the hour (GitHub drops and delays runs there most).
+# Every 5 minutes: the documented form (a range with a step, 2-59/5, never fired).
 on:
   schedule:
-    - cron: "2-59/5 * * * *"
+    - cron: "*/5 * * * *"
   workflow_dispatch:
 
 permissions:
