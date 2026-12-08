@@ -4,7 +4,9 @@ name: scrape
 # */5, 04.12), so each run starts the next one itself: its last step waits until five minutes
 # after the run began and dispatches this workflow again with the run's own token, which GitHub
 # lets through for workflow_dispatch alone. The schedule stays as a restart if the chain breaks.
-# To stop the chain: cancel the running run (the last step skips on cancel) or disable the workflow.
+# Nothing a run does ends the chain, a cancel or a timeout included (08.12: a Playwright install hung
+# to the job's 12 minutes, and the step that skipped on cancel stopped the schedule for an hour). To
+# stop it: disable the workflow (`gh workflow disable scrape.yml`), then cancel the running run.
 on:
   schedule:
     - cron: "*/5 * * * *"
@@ -44,8 +46,12 @@ jobs:
         with:
           path: ~/.cache/ms-playwright
           key: pw-${{ runner.os }}-${{ steps.pw.outputs.v }}
+      # A hung install or scrape fails its own step rather than the job, which keeps the time for the
+      # next run's dispatch inside the job's 12 minutes.
       - run: npx playwright install --with-deps chromium
+        timeout-minutes: 4
       - run: node scrape.mjs pub
+        timeout-minutes: 5
       - name: publish
         working-directory: pub
         run: |
@@ -54,11 +60,12 @@ jobs:
           git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
             commit -q -m "schedules $(date -u +%Y-%m-%dT%H:%MZ)"
           git push -q --force origin next:data
-      # A failed scrape still starts the next run; only a cancel ends the chain. Two chains
-      # (a dispatch by hand, the schedule) fold into one: the concurrency group keeps a single
-      # pending run and cancels the older one before it starts.
+      # Every run starts the next, whatever happened to it: a failure, a cancel, the job's timeout.
+      # Two chains (a dispatch by hand, the schedule) fold into one: the concurrency group keeps a
+      # single pending run and cancels the older one before it starts.
       - name: next run
-        if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
+        if: ${{ always() && github.ref == 'refs/heads/main' }}
+        timeout-minutes: 6
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
