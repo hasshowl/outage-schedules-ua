@@ -5,8 +5,9 @@ name: scrape
 # after the run began and dispatches this workflow again with the run's own token, which GitHub
 # lets through for workflow_dispatch alone. The schedule stays as a restart if the chain breaks.
 # Nothing a run does ends the chain, a cancel or a timeout included (08.12: a Playwright install hung
-# to the job's 12 minutes, and the step that skipped on cancel stopped the schedule for an hour). To
-# stop it: disable the workflow (`gh workflow disable scrape.yml`), then cancel the running run.
+# to the job's 12 minutes, and the step that skipped on cancel stopped the schedule for an hour), and
+# GitHub's API refusing a dispatch is retried (10.12: one HTTP 500 and no retry stopped it for 74 minutes).
+# To stop it: disable the workflow (`gh workflow disable scrape.yml`), then cancel the running run.
 on:
   schedule:
     - cron: "*/5 * * * *"
@@ -23,7 +24,7 @@ concurrency:
 jobs:
   scrape:
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 20 # install 4 + scrape 5 + the dispatch's retries 5, with room
     steps:
       - run: echo "T0=$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -47,7 +48,7 @@ jobs:
           path: ~/.cache/ms-playwright
           key: pw-${{ runner.os }}-${{ steps.pw.outputs.v }}
       # A hung install or scrape fails its own step rather than the job, which keeps the time for the
-      # next run's dispatch inside the job's 12 minutes.
+      # next run's dispatch inside the job's 20 minutes.
       - run: npx playwright install --with-deps chromium
         timeout-minutes: 4
       - run: node scrape.mjs pub
@@ -63,12 +64,21 @@ jobs:
       # Every run starts the next, whatever happened to it: a failure, a cancel, the job's timeout.
       # Two chains (a dispatch by hand, the schedule) fold into one: the concurrency group keeps a
       # single pending run and cancels the older one before it starts.
+      # GitHub's API answers a dispatch with an HTTP 500 now and then, so a failed one is tried again,
+      # 8 times over about 5 minutes. A 500 that did create the run makes the retry a second pending
+      # run, which the concurrency group folds into one as above.
       - name: next run
         if: ${{ always() && github.ref == 'refs/heads/main' }}
-        timeout-minutes: 6
+        timeout-minutes: 11
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           left=$(( 300 - ($(date +%s) - T0) ))
           if [ "$left" -gt 0 ]; then sleep "$left"; fi
-          gh workflow run scrape.yml --ref main -R "$GITHUB_REPOSITORY"
+          for i in 1 2 3 4 5 6 7 8; do
+            gh workflow run scrape.yml --ref main -R "$GITHUB_REPOSITORY" && exit 0
+            echo "::warning::next-run dispatch failed (attempt $i of 8)"
+            [ "$i" -lt 8 ] && sleep $(( i * 10 ))
+          done
+          echo "::error::next-run dispatch failed 8 times: the chain stops until a dispatch by hand"
+          exit 1

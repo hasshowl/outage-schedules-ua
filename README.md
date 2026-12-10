@@ -2,7 +2,8 @@
 
 DTEK's published power-outage schedules for three regions, read from DTEK's own shutdowns pages every
 5 minutes by a GitHub Actions job and written as JSON (each run dispatches the next one five minutes
-after it began; GitHub's schedule is only the restart, and cancelling a run stops the chain):
+after it began, whatever happened to it, and retries the dispatch when GitHub's API refuses it; GitHub's
+schedule is only the restart, and `gh workflow disable scrape.yml` stops the chain):
 
 | File (branch `data`) | Region | Page |
 | --- | --- | --- |

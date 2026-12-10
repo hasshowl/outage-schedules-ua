@@ -1,5 +1,15 @@
 # Changelog
 
+## 2026-12-10
+
+### Fixed
+- The next run's dispatch is retried, 8 times over about 5 minutes, when GitHub's API refuses it: one HTTP 500 at 15:49Z stopped the chain for 74 minutes. The job's timeout is 20 minutes, the dispatch step's 11.
+
+## 2026-12-08
+
+### Fixed
+- Every run starts the next, a failed, cancelled or timed-out one included; the Playwright install has a 4-minute and the scrape a 5-minute step timeout. A hung install had reached the job's timeout and ended the chain.
+
 ## 2026-12-04
 
 ### Added
