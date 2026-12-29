@@ -1,5 +1,16 @@
 # Changelog
 
+## 2026-12-30
+
+### Fixed
+- In an emergency DTEK takes the schedule off its page (29.12, Київ and Київщина from about 10:00Z), and the read was dropped whole, notice included. The notice is now published in `page` beside the previous schedule, whose stamps do not move.
+
+### Added
+- When DTEK cannot be read, a schedule newer than ours is taken from outage-data-ua or its copy, with their stamp and `meta.source`.
+
+### Changed
+- The log quotes DTEK's firewall when it refuses the page, instead of "no DisconSchedule.fact"; a refusal by country is not retried. All three regions have failed at once since 29.12 18:05Z.
+
 ## 2026-12-10
 
 ### Fixed

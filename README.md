@@ -16,4 +16,14 @@ Raw URL: `https://raw.githubusercontent.com/hasshowl/outage-schedules-ua/data/<f
 The format is that of [outage-data-ua](https://github.com/uapowerguardkit/outage-data-ua) (schema 1.x:
 `fact`, `preset`, `lastUpdateStatus`, `meta`), JSON only, no images. The `data` branch holds one
 commit, replaced on every run, so the repository stays small. A region whose page cannot be read
-keeps its previous file; `lastUpdateStatus.at` says when it was last read.
+keeps its previous file; `lastUpdateStatus.at` says when its schedule was last read.
+
+When DTEK gives no schedule:
+
+- **An emergency.** DTEK takes the schedule off the page and leaves a notice. The file keeps the previous
+  schedule and its stamps, and gets a fresh `page` (`at`, `form`, `popup`).
+- **A page that cannot be read.** The schedule comes from [outage-data-ua](https://github.com/uapowerguardkit/outage-data-ua)
+  or [its copy](https://github.com/osinniy/outage-data-ua-clean) when theirs is newer than ours, stamped with
+  their time; `meta.source` names where it came from.
+- **DTEK's firewall.** The log quotes its reason. "Error 15 … country address that is blocked" is DTEK refusing
+  foreign addresses, GitHub's runners included: nothing here gets round that, and the runs carry on until it is lifted.
