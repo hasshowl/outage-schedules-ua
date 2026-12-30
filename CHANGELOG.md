@@ -7,6 +7,7 @@
 
 ### Added
 - When DTEK cannot be read, a schedule newer than ours is taken from outage-data-ua or its copy, with their stamp and `meta.source`.
+- Київщина has one more backup, Світлобот's open timetables (CC BY 4.0), which kept getting DTEK's hours after the firewall shut the others out. A day it lists with no outages in any queue is left out: that is also how it writes a day not yet published.
 
 ### Changed
 - The log quotes DTEK's firewall when it refuses the page, instead of "no DisconSchedule.fact"; a refusal by country is not retried. All three regions have failed at once since 29.12 18:05Z.

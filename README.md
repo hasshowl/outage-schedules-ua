@@ -24,6 +24,9 @@ When DTEK gives no schedule:
   schedule and its stamps, and gets a fresh `page` (`at`, `form`, `popup`).
 - **A page that cannot be read.** The schedule comes from [outage-data-ua](https://github.com/uapowerguardkit/outage-data-ua)
   or [its copy](https://github.com/osinniy/outage-data-ua-clean) when theirs is newer than ours, stamped with
-  their time; `meta.source` names where it came from.
+  their time; `meta.source` names where it came from. For Київщина
+  [Світлобот's timetables](https://github.com/Svitlobot-official/timetables) are asked too: data © Світлобот
+  (https://svitlobot.in.ua), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), converted here to DTEK's
+  format. They say nothing about emergencies: hours can be there while DTEK says the schedules are not in force.
 - **DTEK's firewall.** The log quotes its reason. "Error 15 … country address that is blocked" is DTEK refusing
   foreign addresses, GitHub's runners included: nothing here gets round that, and the runs carry on until it is lifted.
