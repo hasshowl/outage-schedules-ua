@@ -3,6 +3,8 @@
 ## 2026-12-30
 
 ### Fixed
+- `lastUpdateStatus.at` now says when the job last looked, not when the hours last changed: with DTEK's page shut it moves on every run that reads a backup still publishing hours (within 8 h), and stands still when none is. Readers that take 45 minutes without a move for a stopped job raised a false alarm on every quiet stretch. `lastUpdated`, `meta` and the schedule are untouched by such a run, and the run no longer ends as failed.
+- A day Світлобот has no outages for reads as "no hours", not as a failed read.
 - In an emergency DTEK takes the schedule off its page (29.12, Київ and Київщина from about 10:00Z), and the read was dropped whole, notice included. The notice is now published in `page` beside the previous schedule, whose stamps do not move.
 
 ### Added

@@ -16,7 +16,9 @@ Raw URL: `https://raw.githubusercontent.com/hasshowl/outage-schedules-ua/data/<f
 The format is that of [outage-data-ua](https://github.com/uapowerguardkit/outage-data-ua) (schema 1.x:
 `fact`, `preset`, `lastUpdateStatus`, `meta`), JSON only, no images. The `data` branch holds one
 commit, replaced on every run, so the repository stays small. A region whose page cannot be read
-keeps its previous file; `lastUpdateStatus.at` says when its schedule was last read.
+keeps its previous file. Two stamps: `lastUpdated` is when the schedule was last taken from DTEK, and
+`lastUpdateStatus.at` when this job last looked and could have learnt of a change. A job or a source that
+has stopped stops the second; hours that simply did not change do not.
 
 When DTEK gives no schedule:
 
@@ -35,5 +37,9 @@ When DTEK gives no schedule:
   Measured against DTEK's page, 2-29.12: the hours still ahead were right 91% of the time in Світлобот and 66% in
   єСвітло, which skips about half of DTEK's changes; but a schedule that has stopped moving is less right than a post
   made after it. Hours can be published while DTEK says the schedules are not in force: only `page.popup` tells of an emergency.
+- **Whether it still looks.** With DTEK's page shut, `lastUpdateStatus.at` moves on every run that reads a backup
+  which has published hours in the last 8: Світлобот for any of its regions, the channel for Київщина. The two
+  mirrors do not count, since they need DTEK's page as we do, and nor does DTEK's page without a schedule, which an
+  emergency and a changed markup leave alike.
 - **DTEK's firewall.** The log quotes its reason. "Error 15 … country address that is blocked" is DTEK refusing
   foreign addresses, GitHub's runners included: nothing here gets round that, and the runs carry on until it is lifted.
