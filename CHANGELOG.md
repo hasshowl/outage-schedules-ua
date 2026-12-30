@@ -8,8 +8,11 @@
 ### Added
 - When DTEK cannot be read, a schedule newer than ours is taken from outage-data-ua or its copy, with their stamp and `meta.source`.
 - Київщина has one more backup, Світлобот's open timetables (CC BY 4.0), which kept getting DTEK's hours after the firewall shut the others out. A day it lists with no outages in any queue is left out: that is also how it writes a day not yet published.
+- Київщина's last backup is the Telegram channel «єСвітло Київська область»: used for a day no other backup has, or when its post is over 30 minutes newer than theirs. A post counts only with all twelve queues, clear hours and a date that fits; the hours before it stay as they were.
+- `meta.days` in a file made from backups: each day's source, its stamp and «оновлено».
 
 ### Changed
+- Backups are chosen day by day, from today on, not a whole file at a time: tomorrow can come from one source and today stay with another.
 - The log quotes DTEK's firewall when it refuses the page, instead of "no DisconSchedule.fact"; a refusal by country is not retried. All three regions have failed at once since 29.12 18:05Z.
 
 ## 2026-12-10

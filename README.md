@@ -22,11 +22,18 @@ When DTEK gives no schedule:
 
 - **An emergency.** DTEK takes the schedule off the page and leaves a notice. The file keeps the previous
   schedule and its stamps, and gets a fresh `page` (`at`, `form`, `popup`).
-- **A page that cannot be read.** The schedule comes from [outage-data-ua](https://github.com/uapowerguardkit/outage-data-ua)
-  or [its copy](https://github.com/osinniy/outage-data-ua-clean) when theirs is newer than ours, stamped with
-  their time; `meta.source` names where it came from. For Київщина
-  [Світлобот's timetables](https://github.com/Svitlobot-official/timetables) are asked too: data © Світлобот
-  (https://svitlobot.in.ua), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), converted here to DTEK's
-  format. They say nothing about emergencies: hours can be there while DTEK says the schedules are not in force.
+- **A page that cannot be read.** Each day from today on is taken from the best source that has it, with that
+  source's stamp. `meta.days` names the source of each day, `meta.source` that of the newest.
+  1. The newest of these, which copy DTEK's data by machine: what is published here already,
+     [outage-data-ua](https://github.com/uapowerguardkit/outage-data-ua),
+     [its copy](https://github.com/osinniy/outage-data-ua-clean) and, for Київщина,
+     [Світлобот's timetables](https://github.com/Svitlobot-official/timetables): data © Світлобот
+     (https://svitlobot.in.ua), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), converted here to DTEK's format.
+  2. For Київщина, the Telegram channel [єСвітло Київська область](https://t.me/s/esvitlo_kyiv_oblast), unofficial and
+     typed by people: only for a day nobody above has, or when its post is over 30 minutes newer.
+
+  Measured against DTEK's page, 2-29.12: the hours still ahead were right 91% of the time in Світлобот and 66% in
+  єСвітло, which skips about half of DTEK's changes; but a schedule that has stopped moving is less right than a post
+  made after it. Hours can be published while DTEK says the schedules are not in force: only `page.popup` tells of an emergency.
 - **DTEK's firewall.** The log quotes its reason. "Error 15 … country address that is blocked" is DTEK refusing
   foreign addresses, GitHub's runners included: nothing here gets round that, and the runs carry on until it is lifted.
