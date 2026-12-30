@@ -8,9 +8,14 @@
 // never evaluated. A region whose page or objects are missing keeps its previous file:
 // a failed read never replaces a good schedule with an empty one.
 //
+// Two things still move when DTEK gives no schedule (29.12). In an emergency DTEK takes the
+// schedule off a page that otherwise loads: `page` is published with the previous schedule,
+// whose stamps stay as they were. And a volunteer's mirror that read DTEK after us lends its
+// schedule, with its own stamp.
+//
 // Usage: node scrape.mjs <out dir>. Exit 0 when at least one region was written.
 
-import { mkdir, rename, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { chromium } from "playwright";
 
@@ -19,6 +24,12 @@ const SOURCES = {
   kyiv: "https://www.dtek-kem.com.ua/ua/shutdowns",
   dnipro: "https://www.dtek-dnem.com.ua/ua/shutdowns",
 };
+// The same format, read by other people's jobs. The first stamps its files only when a schedule
+// changes, the second on every good read; the newest wins, so the order does not matter.
+const MIRRORS = [
+  "https://raw.githubusercontent.com/uapowerguardkit/outage-data-ua/main/data",
+  "https://raw.githubusercontent.com/osinniy/outage-data-ua-clean/main/data",
+];
 const TRIES = 3;
 const UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36";
@@ -62,21 +73,76 @@ function check(fact, preset) {
   if (!preset.data || typeof preset.data !== "object") throw new Error("preset.data missing");
 }
 
+/** No schedule after every try. `page` is set when DTEK's own page loaded without one. */
+class NoScheduleError extends Error {
+  constructor(message, page) {
+    super(message);
+    this.page = page;
+  }
+}
+
+/**
+ * What DTEK's firewall (Imperva) says, or null when this is not its page. The real page carries
+ * an `_Incapsula_Resource` script too, so the size decides: ~1 KB against tens. The words are in
+ * an iframe.
+ */
+async function blockedReason(page, html, status) {
+  if (html.length > 5_000 || !html.includes("_Incapsula_Resource")) return null;
+  let text = "";
+  for (const f of page.frames()) text += ` ${await f.innerText("body", { timeout: 5_000 }).catch(() => "")}`;
+  const said = /[^.\n]*blocked by our security policy/i.exec(text)?.[0].trim();
+  const error = /Error \d+/i.exec(text)?.[0];
+  return `DTEK's firewall, HTTP ${status}: ${[error, said].filter(Boolean).join(", ") || "no reason given"}`;
+}
+
+/** The newest schedule a mirror read after `since` (ms), or null. Checked as DTEK's own is. */
+async function fromMirrors(region, since) {
+  let best = null;
+  for (const base of MIRRORS) {
+    const source = `${base}/${region}.json`;
+    try {
+      const res = await fetch(source, { signal: AbortSignal.timeout(15_000) });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const { fact, preset, lastUpdated } = await res.json();
+      check(fact, preset);
+      const ms = Date.parse(lastUpdated);
+      // A stamp from the future would stay the newest for good.
+      if (!(ms <= Date.now() + 5 * 60_000)) throw new Error(`lastUpdated ${String(lastUpdated).slice(0, 30)}`);
+      if (ms > (best?.ms ?? since)) best = { ms, fact, preset, at: new Date(ms).toISOString(), source };
+    } catch (err) {
+      console.log(`${region}: mirror ${source}: ${String(err).slice(0, 150)}`);
+    }
+  }
+  return best;
+}
+
 async function readRegion(ctx, region, url) {
   let last = "";
+  let seen = null;
   for (let t = 1; t <= TRIES; t++) {
     const page = await ctx.newPage();
     try {
-      await page.goto(t === 1 ? url : `${url}?try=${Date.now()}`, { waitUntil: "networkidle", timeout: 90_000 });
+      const res = await page.goto(t === 1 ? url : `${url}?try=${Date.now()}`, { waitUntil: "networkidle", timeout: 90_000 });
       await page.waitForTimeout(500);
       const html = await page.content();
-      const fact = extract(html, "fact");
-      const preset = extract(html, "preset");
-      check(fact, preset);
+      const blocked = await blockedReason(page, html, res?.status());
+      if (blocked) {
+        last = blocked;
+        console.log(`${region}: try ${t}: ${last}`);
+        // A refusal by country is final for this machine; the firewall's other pages can pass.
+        if (/country/i.test(blocked)) break;
+        await new Promise((r) => setTimeout(r, 3_000 * t));
+        continue;
+      }
       // DTEK's popup (emergency or stabilisation notices), as the page shows it: a reader
       // that cannot load DTEK itself reads it from here. `form` says the page was the real one.
       const popup = await page.evaluate(() => document.querySelector("#modal-attention")?.outerHTML ?? null);
       const read = { at: new Date().toISOString(), form: html.includes('id="discon_form"'), popup };
+      // Before the schedule is looked for: in an emergency the notice is all the page has.
+      if (read.form || popup !== null) seen = read;
+      const fact = extract(html, "fact");
+      const preset = extract(html, "preset");
+      check(fact, preset);
       return { fact, preset, page: read };
     } catch (err) {
       last = String(err).slice(0, 200);
@@ -86,7 +152,13 @@ async function readRegion(ctx, region, url) {
       await page.close();
     }
   }
-  throw new Error(last);
+  throw new NoScheduleError(last, seen);
+}
+
+/** Written whole or not at all: a reader never sees half a file. */
+async function save(path, file) {
+  await writeFile(`${path}.tmp`, `${JSON.stringify(file)}\n`);
+  await rename(`${path}.tmp`, path);
 }
 
 const out = process.argv[2];
@@ -96,25 +168,36 @@ const browser = await chromium.launch({ headless: true });
 const ctx = await browser.newContext({ userAgent: UA, locale: "uk-UA", timezoneId: "Europe/Kyiv" });
 let wrote = 0;
 for (const [region, url] of Object.entries(SOURCES)) {
+  const path = join(out, `${region}.json`);
+  const build = (fact, preset, page, at, source) => ({
+    regionId: region,
+    lastUpdated: at,
+    fact,
+    preset,
+    lastUpdateStatus: { status: "parsed", ok: true, code: 200, message: null, at },
+    page,
+    meta: { schemaVersion: "1.0.0", source },
+  });
   try {
     const { fact, preset, page } = await readRegion(ctx, region, url);
-    const at = new Date().toISOString();
-    const file = {
-      regionId: region,
-      lastUpdated: at,
-      fact,
-      preset,
-      lastUpdateStatus: { status: "parsed", ok: true, code: 200, message: null, at },
-      page,
-      meta: { schemaVersion: "1.0.0", source: url },
-    };
-    const path = join(out, `${region}.json`);
-    await writeFile(`${path}.tmp`, `${JSON.stringify(file)}\n`);
-    await rename(`${path}.tmp`, path);
+    await save(path, build(fact, preset, page, new Date().toISOString(), url));
     console.log(`${region}: ok, DTEK update ${fact.update}, ${Object.keys(fact.data).length} day(s)`);
     wrote++;
   } catch (err) {
-    console.log(`${region}: FAILED, previous file kept: ${String(err).slice(0, 200)}`);
+    console.log(`${region}: no schedule from DTEK: ${String(err).slice(0, 300)}`);
+    const seen = err instanceof NoScheduleError ? err.page : null;
+    const prev = await readFile(path, "utf8").then(JSON.parse).catch(() => null);
+    const lent = await fromMirrors(region, Date.parse(prev?.lastUpdated) || 0);
+    const page = seen ?? prev?.page ?? null;
+    if (lent) {
+      await save(path, build(lent.fact, lent.preset, page, lent.at, lent.source));
+      console.log(`${region}: schedule of ${lent.at} taken from ${lent.source}`);
+      wrote++;
+    } else if (seen && prev) {
+      await save(path, { ...prev, page: seen });
+      console.log(`${region}: previous schedule kept, DTEK's notice published (form ${seen.form})`);
+      wrote++;
+    } else console.log(`${region}: FAILED, previous file kept`);
   }
 }
 await browser.close();
