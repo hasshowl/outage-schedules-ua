@@ -11,12 +11,14 @@
 // Two things still move when DTEK gives no schedule (29.12). In an emergency DTEK takes the
 // schedule off a page that otherwise loads: `page` is published with the previous schedule,
 // whose stamps stay as they were. And a volunteer's mirror that read DTEK after us lends its
-// schedule, with its own stamp.
+// schedule, with its own stamp. For Київщина Світлобот's open data is asked as well.
 //
 // Usage: node scrape.mjs <out dir>. Exit 0 when at least one region was written.
 
+import { execFile } from "node:child_process";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { promisify } from "node:util";
 import { chromium } from "playwright";
 
 const SOURCES = {
@@ -30,6 +32,15 @@ const MIRRORS = [
   "https://raw.githubusercontent.com/uapowerguardkit/outage-data-ua/main/data",
   "https://raw.githubusercontent.com/osinniy/outage-data-ua-clean/main/data",
 ];
+// Світлобот's timetables (CC BY 4.0, credited in the README), one file a queue: the one public
+// copy that still had DTEK's hours after its firewall shut the others out (29.12). Its README names
+// outage-data-ua as the source, which had stopped by then, so where these came from is not known.
+const SVITLOBOT = {
+  repo: "Svitlobot-official/timetables",
+  regions: { "kyiv-region": "kyiv_oblast" },
+  queues: ["1.1", "1.2", "2.1", "2.2", "3.1", "3.2", "4.1", "4.2", "5.1", "5.2", "6.1", "6.2"],
+  slots: ["yes", "no", "first", "second"], // 0-3: on, off, off the first half hour, off the second
+};
 const TRIES = 3;
 const UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36";
@@ -95,15 +106,95 @@ async function blockedReason(page, html, status) {
   return `DTEK's firewall, HTTP ${status}: ${[error, said].filter(Boolean).join(", ") || "no reason given"}`;
 }
 
-/** The newest schedule a mirror read after `since` (ms), or null. Checked as DTEK's own is. */
-async function fromMirrors(region, since) {
+/** Kyiv's wall clock at `ms`: {year, month, day, hour, minute}, two digits each but the year. */
+function kyivParts(ms) {
+  const f = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Europe/Kyiv",
+    hourCycle: "h23",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+  return Object.fromEntries(f.formatToParts(new Date(ms)).map((p) => [p.type, p.value]));
+}
+
+/** "2026-12-30" as DTEK keys a day: the epoch seconds of Kyiv's midnight, at UTC+2 or +3. */
+function kyivMidnight(date) {
+  for (const h of [2, 3]) {
+    const ms = Date.parse(`${date}T00:00:00Z`) - h * 3_600_000;
+    const p = kyivParts(ms);
+    if (`${p.year}-${p.month}-${p.day}T${p.hour}` === `${date}T00`) return ms / 1000;
+  }
+  throw new Error(`no Kyiv midnight for ${String(date).slice(0, 20)}`);
+}
+
+async function getJson(url) {
+  const res = await fetch(url, { signal: AbortSignal.timeout(15_000) });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
+/**
+ * Світлобот's hours from today on, in DTEK's shape, or null for a region it is not asked about.
+ * A day counts only when every queue has it and at least one queue has an outage: before a day is
+ * published Світлобот writes it as "no outages" (30.12 at 00:01), and a missing day is the safe
+ * mistake. It has no weekly template, so the caller's stays, and no «оновлено» of DTEK's:
+ * `fact.update` is Світлобот's `source_updated_at`.
+ */
+async function fromSvitlobot(region, preset) {
+  const folder = SVITLOBOT.regions[region];
+  if (!folder) return null;
+  // Every file from one commit: the branch's copies are cached apart, and could mix two editions.
+  const git = ["ls-remote", `https://github.com/${SVITLOBOT.repo}`, "refs/heads/main"];
+  const sha = (await promisify(execFile)("git", git, { timeout: 20_000 })).stdout.slice(0, 40);
+  if (!/^[0-9a-f]{40}$/.test(sha)) throw new Error("no commit on main");
+  const base = `https://raw.githubusercontent.com/${SVITLOBOT.repo}/${sha}/${folder}`;
+  const files = await Promise.all(SVITLOBOT.queues.map((q) => getJson(`${base}/${q}.json`)));
+  const now = kyivParts(Date.now());
+  const today = `${now.year}-${now.month}-${now.day}`;
+  const byDay = {};
+  let ms = 0;
+  files.forEach((file, i) => {
+    const queue = SVITLOBOT.queues[i];
+    if (file.region !== folder || file.group !== queue) throw new Error(`${queue}.json is not ${folder} ${queue}`);
+    const at = Date.parse(file.source_updated_at);
+    if (!Number.isFinite(at)) throw new Error(`${queue}: no source_updated_at`);
+    ms = Math.max(ms, at);
+    for (const { date, slots } of file.days) {
+      if (!(date >= today) || slots === null) continue;
+      const hours = Array.isArray(slots) ? slots.map((v) => SVITLOBOT.slots[v]) : [];
+      if (hours.length !== 24 || hours.includes(undefined)) throw new Error(`${queue} ${date}: unknown slots`);
+      byDay[date] ??= {};
+      byDay[date][`GPV${queue}`] = Object.fromEntries(hours.map((v, h) => [String(h + 1), v]));
+    }
+  });
+  const data = {};
+  for (const [date, queues] of Object.entries(byDay)) {
+    const all = Object.values(queues);
+    if (all.length < files.length || all.every((h) => Object.values(h).every((v) => v === "yes"))) continue;
+    data[kyivMidnight(date)] = queues;
+  }
+  if (Object.keys(data).length === 0) throw new Error("no hours for today or later");
+  const p = kyivParts(ms);
+  const fact = { data, update: `${p.day}.${p.month}.${p.year} ${p.hour}:${p.minute}`, today: kyivMidnight(today) };
+  return { fact, preset, lastUpdated: new Date(ms).toISOString() };
+}
+
+/** The newest schedule another reader of DTEK has after `since` (ms), or null. Checked as DTEK's own is. */
+async function fromMirrors(region, since, preset) {
   let best = null;
-  for (const base of MIRRORS) {
+  const readers = MIRRORS.map((base) => {
     const source = `${base}/${region}.json`;
+    return { source, read: () => getJson(source) };
+  });
+  readers.push({ source: `https://github.com/${SVITLOBOT.repo}`, read: () => fromSvitlobot(region, preset) });
+  for (const { source, read } of readers) {
     try {
-      const res = await fetch(source, { signal: AbortSignal.timeout(15_000) });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const { fact, preset, lastUpdated } = await res.json();
+      const got = await read();
+      if (!got) continue;
+      const { fact, preset, lastUpdated } = got;
       check(fact, preset);
       const ms = Date.parse(lastUpdated);
       // A stamp from the future would stay the newest for good.
@@ -187,7 +278,7 @@ for (const [region, url] of Object.entries(SOURCES)) {
     console.log(`${region}: no schedule from DTEK: ${String(err).slice(0, 300)}`);
     const seen = err instanceof NoScheduleError ? err.page : null;
     const prev = await readFile(path, "utf8").then(JSON.parse).catch(() => null);
-    const lent = await fromMirrors(region, Date.parse(prev?.lastUpdated) || 0);
+    const lent = await fromMirrors(region, Date.parse(prev?.lastUpdated) || 0, prev?.preset);
     const page = seen ?? prev?.page ?? null;
     if (lent) {
       await save(path, build(lent.fact, lent.preset, page, lent.at, lent.source));
