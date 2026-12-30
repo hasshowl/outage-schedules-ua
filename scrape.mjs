@@ -10,8 +10,9 @@
 //
 // Two things still move when DTEK gives no schedule (29.12). In an emergency DTEK takes the
 // schedule off a page that otherwise loads: `page` is published with the previous schedule,
-// whose stamps stay as they were. And a volunteer's mirror that read DTEK after us lends its
-// schedule, with its own stamp. For Київщина Світлобот's open data is asked as well.
+// whose stamps stay as they were. And others who read DTEK after us lend their schedule, day by
+// day, with their own stamp: two mirrors and, for Київщина, Світлобот's open data and last the
+// Telegram channel єСвітло (`fromBackups` has the order and why).
 //
 // Usage: node scrape.mjs <out dir>. Exit 0 when at least one region was written.
 
@@ -38,9 +39,22 @@ const MIRRORS = [
 const SVITLOBOT = {
   repo: "Svitlobot-official/timetables",
   regions: { "kyiv-region": "kyiv_oblast" },
-  queues: ["1.1", "1.2", "2.1", "2.2", "3.1", "3.2", "4.1", "4.2", "5.1", "5.2", "6.1", "6.2"],
   slots: ["yes", "no", "first", "second"], // 0-3: on, off, off the first half hour, off the second
 };
+// «єСвітло Київська область», an unofficial Telegram channel that retypes DTEK's schedule, with no
+// GitHub job behind it. Against DTEK's own page, 2-29.12: the hours still ahead were right 66% of the
+// time, Світлобот's 91%, because the channel skips about half of DTEK's changes. But a schedule that
+// has stopped moving loses to a post made after it: `lead` is how much newer the post has to be, and
+// 15 to 60 minutes scored alike.
+const CHANNEL = {
+  region: "kyiv-region",
+  url: "https://t.me/s/esvitlo_kyiv_oblast",
+  source: "https://t.me/esvitlo_kyiv_oblast",
+  title: /<meta property="og:title" content="[^"]*Київська область/i,
+  pages: 3, // 20 posts each: December had up to 50 between two schedules for today
+  lead: 30 * 60_000,
+};
+const QUEUES = ["1.1", "1.2", "2.1", "2.2", "3.1", "3.2", "4.1", "4.2", "5.1", "5.2", "6.1", "6.2"];
 const TRIES = 3;
 const UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36";
@@ -120,6 +134,18 @@ function kyivParts(ms) {
   return Object.fromEntries(f.formatToParts(new Date(ms)).map((p) => [p.type, p.value]));
 }
 
+/** Kyiv's day at `ms`, "2026-12-30". */
+function kyivDay(ms) {
+  const p = kyivParts(ms);
+  return `${p.year}-${p.month}-${p.day}`;
+}
+
+/** `ms` as DTEK writes its «оновлено», "30.12.2026 00:52". */
+function kyivStamp(ms) {
+  const p = kyivParts(ms);
+  return `${p.day}.${p.month}.${p.year} ${p.hour}:${p.minute}`;
+}
+
 /** "2026-12-30" as DTEK keys a day: the epoch seconds of Kyiv's midnight, at UTC+2 or +3. */
 function kyivMidnight(date) {
   for (const h of [2, 3]) {
@@ -130,20 +156,22 @@ function kyivMidnight(date) {
   throw new Error(`no Kyiv midnight for ${String(date).slice(0, 20)}`);
 }
 
-async function getJson(url) {
+async function get(url) {
   const res = await fetch(url, { signal: AbortSignal.timeout(15_000) });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  return res.json();
+  return res;
 }
+
+const getJson = async (url) => (await get(url)).json();
 
 /**
  * Світлобот's hours from today on, in DTEK's shape, or null for a region it is not asked about.
  * A day counts only when every queue has it and at least one queue has an outage: before a day is
  * published Світлобот writes it as "no outages" (30.12 at 00:01), and a missing day is the safe
- * mistake. It has no weekly template, so the caller's stays, and no «оновлено» of DTEK's:
- * `fact.update` is Світлобот's `source_updated_at`.
+ * mistake. It has no weekly template and no «оновлено» of DTEK's: `fact.update` is Світлобот's
+ * `source_updated_at`.
  */
-async function fromSvitlobot(region, preset) {
+async function fromSvitlobot(region) {
   const folder = SVITLOBOT.regions[region];
   if (!folder) return null;
   // Every file from one commit: the branch's copies are cached apart, and could mix two editions.
@@ -151,13 +179,12 @@ async function fromSvitlobot(region, preset) {
   const sha = (await promisify(execFile)("git", git, { timeout: 20_000 })).stdout.slice(0, 40);
   if (!/^[0-9a-f]{40}$/.test(sha)) throw new Error("no commit on main");
   const base = `https://raw.githubusercontent.com/${SVITLOBOT.repo}/${sha}/${folder}`;
-  const files = await Promise.all(SVITLOBOT.queues.map((q) => getJson(`${base}/${q}.json`)));
-  const now = kyivParts(Date.now());
-  const today = `${now.year}-${now.month}-${now.day}`;
+  const files = await Promise.all(QUEUES.map((q) => getJson(`${base}/${q}.json`)));
+  const today = kyivDay(Date.now());
   const byDay = {};
   let ms = 0;
   files.forEach((file, i) => {
-    const queue = SVITLOBOT.queues[i];
+    const queue = QUEUES[i];
     if (file.region !== folder || file.group !== queue) throw new Error(`${queue}.json is not ${folder} ${queue}`);
     const at = Date.parse(file.source_updated_at);
     if (!Number.isFinite(at)) throw new Error(`${queue}: no source_updated_at`);
@@ -177,34 +204,166 @@ async function fromSvitlobot(region, preset) {
     data[kyivMidnight(date)] = queues;
   }
   if (Object.keys(data).length === 0) throw new Error("no hours for today or later");
-  const p = kyivParts(ms);
-  const fact = { data, update: `${p.day}.${p.month}.${p.year} ${p.hour}:${p.minute}`, today: kyivMidnight(today) };
-  return { fact, preset, lastUpdated: new Date(ms).toISOString() };
+  return { fact: { data, update: kyivStamp(ms) }, lastUpdated: new Date(ms).toISOString() };
 }
 
-/** The newest schedule another reader of DTEK has after `since` (ms), or null. Checked as DTEK's own is. */
-async function fromMirrors(region, since, preset) {
-  let best = null;
+/** The posts on a channel's public page, oldest first: {id, ms, text}. */
+function channelPosts(html) {
+  return html
+    .split(/(?=data-post=")/)
+    .slice(1)
+    .map((post) => ({
+      id: Number(/^data-post="[^"/]+\/(\d+)"/.exec(post)?.[1]),
+      ms: Date.parse(/<time datetime="([^"]+)"/.exec(post)?.[1]),
+      text: (/ js-message_text[^>]*>([\s\S]*?)<\/div>/.exec(post)?.[1] ?? "")
+        .replace(/<br\s*\/?>/gi, "\n")
+        .replace(/<[^>]+>/g, ""),
+    }));
+}
+
+/**
+ * The schedule in a post, {key, groups} in DTEK's shape, or null for a post that is not one. Typed
+ * by people, so anything short of all twelve queues, each with whole half-hours in order or «Без
+ * відключень», under a date that fits «на сьогодні» or «на завтра», is refused.
+ */
+function scheduleIn({ ms, text }) {
+  const which = /графік відключення світла на (сьогодні|завтра)/i.exec(text)?.[1].toLowerCase();
+  if (!which) return null;
+  const [, d, m, y] = /(\d\d)\.(\d\d)\.(\d{4})/.exec(text) ?? [];
+  const posted = kyivMidnight(kyivDay(ms));
+  // 30 hours past a midnight is the next day whether the clocks change or not.
+  const key = which === "завтра" ? kyivMidnight(kyivDay((posted + 30 * 3600) * 1000)) : posted;
+  if (kyivDay(key * 1000) !== `${y}-${m}-${d}`) throw new Error(`«на ${which}» dated ${d}.${m}.${y}`);
+  const parts = text.split(/Підгрупа\s+(\d\.\d)/i).slice(1);
+  const names = parts.filter((_, i) => i % 2 === 0);
+  if ([...names].sort().join() !== QUEUES.join()) throw new Error(`queues ${names.join(" ").slice(0, 60)}`);
+  const groups = {};
+  names.forEach((queue, i) => {
+    const body = parts[2 * i + 1];
+    const spans = [...body.matchAll(/з\s+(\d\d):([03]0)\s+до\s+(\d\d):([03]0)/gi)];
+    const none = /без відключень/i.test(body);
+    if (spans.length * 2 !== (body.match(/\d:\d/g) ?? []).length || none === spans.length > 0)
+      throw new Error(`queue ${queue} is not clear`);
+    const off = Array(48).fill(false);
+    let end = 0;
+    for (const [, h1, m1, h2, m2] of spans) {
+      const from = 2 * h1 + (m1 === "30");
+      const to = 2 * h2 + (m2 === "30");
+      if (from < end || to <= from || to > 48) throw new Error(`queue ${queue}: ${h1}:${m1}-${h2}:${m2}`);
+      off.fill(true, from, to);
+      end = to;
+    }
+    const hour = (h) => (off[2 * h] ? (off[2 * h + 1] ? "no" : "first") : off[2 * h + 1] ? "second" : "yes");
+    groups[`GPV${queue}`] = Object.fromEntries(Array.from({ length: 24 }, (_, h) => [String(h + 1), hour(h)]));
+  });
+  return { key, groups };
+}
+
+/** The channel's newest schedule for each day from `today` on. */
+async function fromChannel(today) {
+  const found = {};
+  let url = CHANNEL.url;
+  for (let n = 0; n < CHANNEL.pages && !found[today]; n++) {
+    const html = await (await get(url)).text();
+    if (!CHANNEL.title.test(html)) throw new Error("not the channel's page");
+    const posts = channelPosts(html);
+    if (posts.length === 0) break;
+    for (const post of posts.toReversed()) {
+      try {
+        const got = scheduleIn(post);
+        if (!got || got.key < today || found[got.key]) continue;
+        found[got.key] = { ...got, ms: post.ms, update: kyivStamp(post.ms), source: `${CHANNEL.source}/${post.id}` };
+      } catch (err) {
+        console.log(`${CHANNEL.region}: post ${post.id} not used: ${String(err).slice(0, 150)}`);
+      }
+    }
+    url = `${CHANNEL.url}?before=${posts[0].id}`;
+  }
+  return Object.values(found);
+}
+
+/** A file's days with where each came from: `meta.days`, or the file's own stamp and source. */
+function daysOf({ fact, lastUpdated, meta }, source = meta?.source) {
+  return Object.entries(fact.data).map(([key, groups]) => {
+    const from = meta?.days?.[key] ?? { source, at: lastUpdated, update: fact.update };
+    return { key: Number(key), groups, ms: Date.parse(from.at) || 0, source: from.source, update: from.update };
+  });
+}
+
+/**
+ * What to publish when DTEK gives no schedule, or null when that is what is published already.
+ *
+ * Each day on its own, from today on: the newest among ours, the mirrors' and Світлобот's, which all
+ * copy DTEK's data by machine; the channel's when none has the day, or when its post is newer by more
+ * than `CHANNEL.lead`. The channel often leaves out the hours before the post, so those stay as they were.
+ */
+async function fromBackups(region, prev) {
+  const today = kyivMidnight(kyivDay(Date.now()));
+  const ours = prev ? daysOf(prev).filter((d) => d.key >= today) : [];
+  const typed = ({ source }) => String(source).startsWith(CHANNEL.source);
+  const best = {};
+  const take = (d) => {
+    if (d.key >= today && !(best[d.key]?.ms >= d.ms)) best[d.key] = d;
+  };
+  for (const d of ours) if (!typed(d)) take(d);
+  const read = { ms: Date.parse(prev?.lastUpdated) || 0, source: prev?.meta?.source, update: prev?.fact.update };
+  // A whole read counts even with no day in it: that is DTEK with nothing planned.
+  const reads = prev && !typed(read) ? [read] : [];
+  let preset = prev?.preset;
+  let presetMs = read.ms;
+
   const readers = MIRRORS.map((base) => {
     const source = `${base}/${region}.json`;
-    return { source, read: () => getJson(source) };
+    return { source, load: () => getJson(source) };
   });
-  readers.push({ source: `https://github.com/${SVITLOBOT.repo}`, read: () => fromSvitlobot(region, preset) });
-  for (const { source, read } of readers) {
+  readers.push({ source: `https://github.com/${SVITLOBOT.repo}`, load: () => fromSvitlobot(region) });
+  for (const { source, load } of readers) {
     try {
-      const got = await read();
+      const got = await load();
       if (!got) continue;
-      const { fact, preset, lastUpdated } = got;
-      check(fact, preset);
-      const ms = Date.parse(lastUpdated);
+      check(got.fact, got.preset ?? prev?.preset ?? {});
+      const ms = Date.parse(got.lastUpdated);
       // A stamp from the future would stay the newest for good.
-      if (!(ms <= Date.now() + 5 * 60_000)) throw new Error(`lastUpdated ${String(lastUpdated).slice(0, 30)}`);
-      if (ms > (best?.ms ?? since)) best = { ms, fact, preset, at: new Date(ms).toISOString(), source };
+      if (!(ms <= Date.now() + 5 * 60_000)) throw new Error(`lastUpdated ${String(got.lastUpdated).slice(0, 30)}`);
+      for (const d of daysOf({ fact: got.fact, lastUpdated: got.lastUpdated }, source)) take(d);
+      reads.push({ ms, source, update: got.fact.update });
+      if (got.preset && ms > presetMs) {
+        preset = got.preset;
+        presetMs = ms;
+      }
     } catch (err) {
-      console.log(`${region}: mirror ${source}: ${String(err).slice(0, 150)}`);
+      console.log(`${region}: backup ${source}: ${String(err).slice(0, 150)}`);
     }
   }
-  return best;
+
+  if (region === CHANNEL.region) {
+    // The post published before stands in for a channel that cannot be read now.
+    const told = Object.fromEntries(ours.filter(typed).map((d) => [d.key, d]));
+    try {
+      for (const post of await fromChannel(today)) {
+        const was = [best[post.key], ours.find((d) => d.key === post.key)].filter(Boolean).sort((a, b) => b.ms - a.ms)[0];
+        const past = kyivMidnight(kyivDay(post.ms)) === post.key ? Number(kyivParts(post.ms).hour) : 0;
+        for (const [queue, hours] of Object.entries(post.groups))
+          for (let h = 1; h <= past; h++) hours[h] = was?.groups[queue]?.[h] ?? hours[h];
+        told[post.key] = post;
+      }
+    } catch (err) {
+      console.log(`${region}: backup ${CHANNEL.source}: ${String(err).slice(0, 150)}`);
+    }
+    for (const post of Object.values(told))
+      if (!best[post.key] || post.ms > best[post.key].ms + CHANNEL.lead) best[post.key] = post;
+  }
+
+  const days = Object.values(best).sort((a, b) => a.key - b.key);
+  const newest = [...days, ...reads].sort((a, b) => b.ms - a.ms)[0];
+  if (!newest || !preset) return null;
+  const at = new Date(newest.ms).toISOString();
+  const data = Object.fromEntries(days.map((d) => [d.key, d.groups]));
+  const had = Object.fromEntries(ours.map((d) => [d.key, d.groups]));
+  if (at === prev?.lastUpdated && JSON.stringify(data) === JSON.stringify(had)) return null;
+  const from = days.map((d) => [d.key, { source: d.source, at: new Date(d.ms).toISOString(), update: d.update }]);
+  const fact = { data, update: newest.update ?? kyivStamp(newest.ms), today };
+  return { fact, preset, at, source: newest.source, days: Object.fromEntries(from) };
 }
 
 async function readRegion(ctx, region, url) {
@@ -260,14 +419,14 @@ const ctx = await browser.newContext({ userAgent: UA, locale: "uk-UA", timezoneI
 let wrote = 0;
 for (const [region, url] of Object.entries(SOURCES)) {
   const path = join(out, `${region}.json`);
-  const build = (fact, preset, page, at, source) => ({
+  const build = (fact, preset, page, at, source, days) => ({
     regionId: region,
     lastUpdated: at,
     fact,
     preset,
     lastUpdateStatus: { status: "parsed", ok: true, code: 200, message: null, at },
     page,
-    meta: { schemaVersion: "1.0.0", source },
+    meta: { schemaVersion: "1.0.0", source, days },
   });
   try {
     const { fact, preset, page } = await readRegion(ctx, region, url);
@@ -278,11 +437,12 @@ for (const [region, url] of Object.entries(SOURCES)) {
     console.log(`${region}: no schedule from DTEK: ${String(err).slice(0, 300)}`);
     const seen = err instanceof NoScheduleError ? err.page : null;
     const prev = await readFile(path, "utf8").then(JSON.parse).catch(() => null);
-    const lent = await fromMirrors(region, Date.parse(prev?.lastUpdated) || 0, prev?.preset);
+    const lent = await fromBackups(region, prev);
     const page = seen ?? prev?.page ?? null;
     if (lent) {
-      await save(path, build(lent.fact, lent.preset, page, lent.at, lent.source));
-      console.log(`${region}: schedule of ${lent.at} taken from ${lent.source}`);
+      await save(path, build(lent.fact, lent.preset, page, lent.at, lent.source, lent.days));
+      const from = Object.entries(lent.days).map(([key, d]) => `${kyivDay(key * 1000)} from ${d.source}, ${d.at}`);
+      console.log(`${region}: schedule taken: ${from.join("; ") || `no days, ${lent.source}, ${lent.at}`}`);
       wrote++;
     } else if (seen && prev) {
       await save(path, { ...prev, page: seen });
